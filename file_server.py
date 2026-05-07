@@ -1,20 +1,23 @@
-from flask import Flask, request, jsonify, send_from_directory
+from flask import Flask, request, jsonify, send_from_directory, send_file
 import os
 from werkzeug.utils import secure_filename
 from datetime import datetime
+import mimetypes
 
 app = Flask(__name__)
 
-# 配置
-UPLOAD_FOLDER = 'E:/canDel'  # 上传文件保存目录
+# 配置 - 可自定义的共享目录路径
+SHARED_FOLDER = 'E:/canDel'  # 设置为要共享的目录路径
+SHARED_FOLDER = 'E:/maximoProject/issue'  # 设置为要共享的目录路径
+MAX_CONTENT_LENGTH = 16*1024 * 1024 * 1024  # 最大文件大小 16GB
 MAX_CONTENT_LENGTH = 16*1024 * 1024 * 1024  # 最大文件大小 16GB
 
-app.config['UPLOAD_FOLDER'] = UPLOAD_FOLDER
+app.config['SHARED_FOLDER'] = SHARED_FOLDER
 app.config['MAX_CONTENT_LENGTH'] = MAX_CONTENT_LENGTH
 
-# 创建上传目录
-if not os.path.exists(UPLOAD_FOLDER):
-    os.makedirs(UPLOAD_FOLDER)
+# 创建共享目录（如果不存在）
+if not os.path.exists(SHARED_FOLDER):
+    os.makedirs(SHARED_FOLDER)
 
 
 
@@ -54,14 +57,14 @@ def upload_file():
             filename = timestamp + filename
             
             # 保存文件
-            filepath = os.path.join(app.config['UPLOAD_FOLDER'], filename)
+            filepath = os.path.join(app.config['SHARED_FOLDER'], filename)
             file.save(filepath)
             
             uploaded_files.append({
                 'filename': filename,
                 'original_filename': file.filename,
                 'size': os.path.getsize(filepath),
-                'path': f'/uploads/{filename}'
+                'download_url': f'/download/{filename}'
             })
         else:
             errors.append(f'文件 {file.filename} 为空')
@@ -83,102 +86,231 @@ def upload_file():
         }), 400
 
 
-@app.route('/uploads/<filename>', methods=['GET'])
+@app.route('/download/<path:filename>', methods=['GET'])
 def download_file(filename):
-    """下载/访问上传的文件"""
+    """
+    下载指定文件
+    支持子目录中的文件访问，例如: /download/folder/subfolder/file.txt
+    """
     try:
-        return send_from_directory(app.config['UPLOAD_FOLDER'], filename)
-    except FileNotFoundError:
-        return jsonify({
-            'success': False,
-            'message': '文件不存在'
-        }), 404
-
-
-@app.route('/files', methods=['GET'])
-def list_files():
-    """列出所有上传的文件"""
-    files = []
-    for filename in os.listdir(app.config['UPLOAD_FOLDER']):
-        filepath = os.path.join(app.config['UPLOAD_FOLDER'], filename)
-        if os.path.isfile(filepath):
-            files.append({
-                'filename': filename,
-                'size': os.path.getsize(filepath),
-                'modified_time': datetime.fromtimestamp(os.path.getmtime(filepath)).strftime('%Y-%m-%d %H:%M:%S'),
-                'url': f'/uploads/{filename}'
-            })
-    
-    return jsonify({
-        'success': True,
-        'count': len(files),
-        'files': files
-    })
-
-
-@app.route('/delete/<filename>', methods=['DELETE'])
-def delete_file(filename):
-    """删除指定文件"""
-    try:
-        filepath = os.path.join(app.config['UPLOAD_FOLDER'], filename)
-        if os.path.exists(filepath):
-            os.remove(filepath)
+        # 安全检查：防止目录遍历攻击
+        safe_path = os.path.normpath(os.path.join(app.config['SHARED_FOLDER'], filename))
+        if not safe_path.startswith(os.path.normpath(app.config['SHARED_FOLDER'])):
             return jsonify({
-                'success': True,
-                'message': f'文件 {filename} 已删除'
-            })
-        else:
+                'success': False,
+                'message': '非法的文件路径'
+            }), 403
+        
+        if not os.path.exists(safe_path):
             return jsonify({
                 'success': False,
                 'message': '文件不存在'
             }), 404
+        
+        if os.path.isdir(safe_path):
+            return jsonify({
+                'success': False,
+                'message': '这是一个目录，不是文件'
+            }), 400
+        
+        # 获取文件名用于下载
+        download_name = os.path.basename(safe_path)
+        
+        # 发送文件，支持断点续传和大文件下载
+        return send_from_directory(
+            os.path.dirname(safe_path),
+            download_name,
+            as_attachment=True
+        )
     except Exception as e:
         return jsonify({
             'success': False,
-            'message': f'删除文件失败: {str(e)}'
+            'message': f'下载文件失败: {str(e)}'
         }), 500
+
+
+@app.route('/browse/<path:subpath>', methods=['GET'])
+def browse_directory(subpath):
+    """
+    浏览目录内容（可选功能）
+    可以查看目录下的文件和子目录列表
+    """
+    try:
+        # 安全检查：防止目录遍历攻击
+        safe_path = os.path.normpath(os.path.join(app.config['SHARED_FOLDER'], subpath))
+        if not safe_path.startswith(os.path.normpath(app.config['SHARED_FOLDER'])):
+            return jsonify({
+                'success': False,
+                'message': '非法的路径'
+            }), 403
+        
+        if not os.path.exists(safe_path):
+            return jsonify({
+                'success': False,
+                'message': '路径不存在'
+            }), 404
+        
+        if os.path.isfile(safe_path):
+            return jsonify({
+                'success': False,
+                'message': '这是一个文件，不是目录'
+            }), 400
+        
+        # 列出目录内容
+        items = []
+        for item in os.listdir(safe_path):
+            item_path = os.path.join(safe_path, item)
+            is_dir = os.path.isdir(item_path)
+            item_info = {
+                'name': item,
+                'type': 'directory' if is_dir else 'file',
+                'size': os.path.getsize(item_path) if not is_dir else 0,
+                'modified_time': datetime.fromtimestamp(os.path.getmtime(item_path)).strftime('%Y-%m-%d %H:%M:%S'),
+            }
+            if not is_dir:
+                item_info['download_url'] = f'/download/{os.path.join(subpath, item).replace(chr(92), chr(47))}'
+            else:
+                item_info['browse_url'] = f'/browse/{os.path.join(subpath, item).replace(chr(92), chr(47))}'
+            items.append(item_info)
+        
+        return jsonify({
+            'success': True,
+            'path': subpath,
+            'count': len(items),
+            'items': sorted(items, key=lambda x: (x['type'] != 'directory', x['name'].lower()))
+        })
+    except Exception as e:
+        return jsonify({
+            'success': False,
+            'message': f'浏览目录失败: {str(e)}'
+        }), 500
+
+
+@app.route('/files', methods=['GET'])
+def list_files():
+    """列出共享根目录下的所有文件"""
+    try:
+        files = []
+        for filename in os.listdir(app.config['SHARED_FOLDER']):
+            filepath = os.path.join(app.config['SHARED_FOLDER'], filename)
+            if os.path.isfile(filepath):
+                files.append({
+                    'filename': filename,
+                    'size': os.path.getsize(filepath),
+                    'modified_time': datetime.fromtimestamp(os.path.getmtime(filepath)).strftime('%Y-%m-%d %H:%M:%S'),
+                    'download_url': f'/download/{filename}'
+                })
+        
+        return jsonify({
+            'success': True,
+            'count': len(files),
+            'shared_folder': app.config['SHARED_FOLDER'],
+            'files': files
+        })
+    except Exception as e:
+        return jsonify({
+            'success': False,
+            'message': f'获取文件列表失败: {str(e)}'
+        }), 500
+
+
+
 
 
 @app.route('/', methods=['GET'])
 def index():
-    """首页 - 提供简单的上传表单"""
+    """首页 - 提供文件上传、浏览和下载界面"""
     html = '''
     <!DOCTYPE html>
     <html>
     <head>
-        <title>文件上传服务器</title>
+        <title>文件服务器 - 上传&下载</title>
         <style>
             body {
                 font-family: Arial, sans-serif;
-                max-width: 800px;
-                margin: 50px auto;
+                max-width: 1200px;
+                margin: 30px auto;
                 padding: 20px;
+                background-color: #f5f5f5;
+            }
+            h1 {
+                color: #333;
+                border-bottom: 3px solid #4CAF50;
+                padding-bottom: 10px;
+            }
+            .info-box {
+                background-color: #e3f2fd;
+                border-left: 4px solid #2196F3;
+                padding: 15px;
+                margin: 20px 0;
+            }
+            .section {
+                background-color: white;
+                padding: 20px;
+                border-radius: 5px;
+                box-shadow: 0 2px 5px rgba(0,0,0,0.1);
+                margin: 20px 0;
             }
             .upload-area {
                 border: 2px dashed #ccc;
-                padding: 40px;
+                padding: 30px;
                 text-align: center;
-                margin: 20px 0;
+                margin: 15px 0;
+                background-color: #fafafa;
             }
-            button {
+            table {
+                width: 100%;
+                border-collapse: collapse;
+                margin-top: 15px;
+            }
+            th, td {
+                padding: 12px;
+                text-align: left;
+                border-bottom: 1px solid #ddd;
+            }
+            th {
+                background-color: #4CAF50;
+                color: white;
+            }
+            tr:hover {
+                background-color: #f5f5f5;
+            }
+            button, .btn {
                 background-color: #4CAF50;
                 color: white;
                 padding: 10px 20px;
                 border: none;
                 cursor: pointer;
-                margin: 10px 5px;
+                text-decoration: none;
+                display: inline-block;
+                border-radius: 4px;
+                margin: 5px;
             }
-            button:hover {
+            button:hover, .btn:hover {
                 background-color: #45a049;
             }
             button:disabled {
                 background-color: #cccccc;
                 cursor: not-allowed;
             }
+            .btn-blue {
+                background-color: #2196F3;
+            }
+            .btn-blue:hover {
+                background-color: #0b7dda;
+            }
+            .btn-red {
+                background-color: #f44336;
+            }
+            .btn-red:hover {
+                background-color: #da190b;
+            }
             #result {
                 margin-top: 20px;
-                padding: 10px;
-                border: 1px solid #ddd;
+                padding: 15px;
+                background-color: white;
+                border-radius: 5px;
+                box-shadow: 0 2px 5px rgba(0,0,0,0.1);
             }
             .progress-container {
                 margin: 20px 0;
@@ -208,23 +340,50 @@ def index():
                 background-color: #f9f9f9;
                 border-left: 4px solid #4CAF50;
             }
+            .folder-icon {
+                color: #FFC107;
+                margin-right: 5px;
+            }
+            .file-icon {
+                color: #2196F3;
+                margin-right: 5px;
+            }
+            input[type="file"] {
+                margin: 10px 0;
+            }
         </style>
     </head>
     <body>
-        <h1>文件上传服务器</h1>
+        <h1>📁 文件服务器 - 上传&下载</h1>
         
-        <div class="upload-area">
-            <h3>选择文件上传(支持所有文件类型)</h3>
-            <input type="file" id="fileInput" multiple>
-            <br><br>
-            <button onclick="uploadFiles()" id="uploadBtn">上传文件</button>
-            <button onclick="listFiles()">查看文件列表</button>
+        <div class="info-box">
+            <strong>共享目录:</strong> <span id="sharedFolder">加载中...</span><br>
+            <strong>说明:</strong> 支持文件上传、浏览和下载，支持所有文件类型。
         </div>
         
-        <div class="progress-container" id="progressContainer">
-            <div class="file-info" id="fileInfo"></div>
-            <div class="progress-bar">
-                <div class="progress-fill" id="progressFill">0%</div>
+        <!-- 上传区域 -->
+        <div class="section">
+            <h3>📤 上传文件</h3>
+            <div class="upload-area">
+                <input type="file" id="fileInput" multiple>
+                <br><br>
+                <button onclick="uploadFiles()" id="uploadBtn">⬆️ 上传文件</button>
+            </div>
+            
+            <div class="progress-container" id="progressContainer">
+                <div class="file-info" id="fileInfo"></div>
+                <div class="progress-bar">
+                    <div class="progress-fill" id="progressFill">0%</div>
+                </div>
+            </div>
+        </div>
+        
+        <!-- 文件列表区域 -->
+        <div class="section">
+            <h3>📂 文件列表</h3>
+            <button onclick="loadFiles()" class="btn-blue">🔄 刷新文件列表</button>
+            <div id="fileListContainer">
+                <p>正在加载文件列表...</p>
             </div>
         </div>
         
@@ -234,7 +393,7 @@ def index():
             function formatFileSize(bytes) {
                 if (bytes === 0) return \'0 Bytes\';
                 const k = 1024;
-                const sizes = [\'Bytes\', \'KB\', \'MB\', \'GB\'];
+                const sizes = [\'Bytes\', \'KB\', \'MB\', \'GB\', \'TB\'];
                 const i = Math.floor(Math.log(bytes) / Math.log(k));
                 return Math.round(bytes / Math.pow(k, i) * 100) / 100 + \' \' + sizes[i];
             }
@@ -294,12 +453,16 @@ def index():
                         if (xhr.status === 200) {
                             const data = JSON.parse(xhr.responseText);
                             progressFill.style.backgroundColor = \'#4CAF50\';
-                            fileInfo.innerHTML = \'<strong>上传成功!</strong>\';
+                            fileInfo.innerHTML = \'<strong>✅ 上传成功!</strong>\';
                             document.getElementById(\'result\').innerHTML = 
                                 \'<pre>\' + JSON.stringify(data, null, 2) + \'</pre>\';
+                            // 上传成功后刷新文件列表
+                            loadFiles();
+                            // 清空文件选择
+                            document.getElementById(\'fileInput\').value = \'\';
                         } else {
                             progressFill.style.backgroundColor = \'#f44336\';
-                            fileInfo.innerHTML = \'<strong>上传失败!</strong>\';
+                            fileInfo.innerHTML = \'<strong>❌ 上传失败!</strong>\';
                             document.getElementById(\'result\').innerHTML = 
                                 \'<p style="color: red;">上传失败: 状态码 \' + xhr.status + \'</p>\';
                         }
@@ -309,7 +472,7 @@ def index():
                     // 监听错误
                     xhr.addEventListener(\'error\', function() {
                         progressFill.style.backgroundColor = \'#f44336\';
-                        fileInfo.innerHTML = \'<strong>上传出错!</strong>\';
+                        fileInfo.innerHTML = \'<strong>❌ 上传出错!</strong>\';
                         document.getElementById(\'result\').innerHTML = 
                             \'<p style="color: red;">上传过程中发生错误</p>\';
                         uploadBtn.disabled = false;
@@ -321,24 +484,49 @@ def index():
                     
                 } catch (error) {
                     progressFill.style.backgroundColor = \'#f44336\';
-                    fileInfo.innerHTML = \'<strong>上传出错!</strong>\';
+                    fileInfo.innerHTML = \'<strong>❌ 上传出错!</strong>\';
                     document.getElementById(\'result\').innerHTML = 
                         \'<p style="color: red;">上传失败: \' + error.message + \'</p>\';
                     uploadBtn.disabled = false;
                 }
             }
             
-            async function listFiles() {
+            async function loadFiles() {
                 try {
                     const response = await fetch(\'/files\');
                     const data = await response.json();
-                    document.getElementById(\'result\').innerHTML = 
-                        \'<pre>\' + JSON.stringify(data, null, 2) + \'</pre>\';
+                    
+                    document.getElementById(\'sharedFolder\').textContent = data.shared_folder || \'未知\';
+                    
+                    if (data.success && data.files.length > 0) {
+                        let html = '<table><thead><tr><th>文件名</th><th>大小</th><th>修改时间</th><th>操作</th></tr></thead><tbody>';
+                        
+                        data.files.forEach(file => {
+                            html += `
+                                <tr>
+                                    <td><span class="file-icon">📄</span>${file.filename}</td>
+                                    <td>${formatFileSize(file.size)}</td>
+                                    <td>${file.modified_time}</td>
+                                    <td>
+                                        <a href="${file.download_url}" class="btn" download>⬇️ 下载</a>
+                                    </td>
+                                </tr>
+                            `;
+                        });
+                        
+                        html += '</tbody></table>';
+                        
+                        document.getElementById('fileListContainer').innerHTML = html;
+                    } else {
+                        document.getElementById('fileListContainer').innerHTML = '<p style="color: #999; text-align: center; padding: 40px;">当前目录下没有文件</p>';
+                    }
                 } catch (error) {
-                    document.getElementById(\'result\').innerHTML = 
-                        \'<p style="color: red;">获取文件列表失败: \' + error.message + \'</p>\';
+                    document.getElementById('fileListContainer').innerHTML = '<p style="color: red;">加载文件列表失败: ' + error.message + '</p>';
                 }
             }
+            
+            // 页面加载时自动加载文件列表
+            window.onload = loadFiles;
         </script>
     </body>
     </html>
@@ -347,14 +535,18 @@ def index():
 
 
 if __name__ == '__main__':
-    portNum=5550
-    print("=" * 50)
-    print("文件上传服务器启动中...")
-    print(f"上传目录: {os.path.abspath(UPLOAD_FOLDER)}")
-    print(f"允许的文件类型: 所有类型")
-    print(f"最大文件大小: {MAX_CONTENT_LENGTH // (1024*1024*1024)} GB")
-    print("=" * 50)
-    print(f"访问 http://localhost:{portNum} 开始使用")
-    print("=" * 50)
+    portNum = 5550
+    print("=" * 60)
+    print("📁 文件服务器启动中... (支持上传&下载)")
+    print(f"📂 共享目录: {os.path.abspath(SHARED_FOLDER)}")
+    print(f"🌐 访问地址: http://localhost:{portNum}")
+    print("=" * 60)
+    print("\n使用说明:")
+    print("  • 浏览器访问: http://localhost:{portNum}")
+    print("  • 上传文件:   POST http://localhost:{portNum}/upload")
+    print("  • 下载文件:   GET  http://localhost:{portNum}/download/<文件名>")
+    print("  • 浏览目录:   GET  http://localhost:{portNum}/browse/<目录路径>")
+    print("  • 文件列表:   GET  http://localhost:{portNum}/files")
+    print("=" * 60)
     
     app.run(host='0.0.0.0', port=portNum, debug=True)
