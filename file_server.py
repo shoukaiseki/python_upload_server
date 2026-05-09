@@ -7,8 +7,8 @@ import mimetypes
 app = Flask(__name__)
 
 # 配置 - 可自定义的共享目录路径
-SHARED_FOLDER = 'E:/canDel'  # 设置为要共享的目录路径
-SHARED_FOLDER = 'E:/maximoProject/issue'  # 设置为要共享的目录路径
+SHARED_FOLDER = 'E:/canDel/upload_tmp'  # 设置为要共享的目录路径
+#SHARED_FOLDER = 'E:/maximoProject/issue'  # 设置为要共享的目录路径
 MAX_CONTENT_LENGTH = 16*1024 * 1024 * 1024  # 最大文件大小 16GB
 MAX_CONTENT_LENGTH = 16*1024 * 1024 * 1024  # 最大文件大小 16GB
 
