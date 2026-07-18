@@ -1,3 +1,4 @@
+#!/usr/bin/env python3
 from flask import Flask, request, jsonify, send_from_directory, send_file
 import os
 from werkzeug.utils import secure_filename
@@ -7,8 +8,8 @@ import mimetypes
 app = Flask(__name__)
 
 # 配置 - 可自定义的共享目录路径
-SHARED_FOLDER = 'E:/canDel/upload_tmp'  # 设置为要共享的目录路径
-#SHARED_FOLDER = 'E:/maximoProject/issue'  # 设置为要共享的目录路径
+SHARED_FOLDER = 'E:/canDel'  # 设置为要共享的目录路径
+
 MAX_CONTENT_LENGTH = 16*1024 * 1024 * 1024  # 最大文件大小 16GB
 MAX_CONTENT_LENGTH = 16*1024 * 1024 * 1024  # 最大文件大小 16GB
 
@@ -188,24 +189,68 @@ def browse_directory(subpath):
 
 @app.route('/files', methods=['GET'])
 def list_files():
-    """列出共享根目录下的所有文件"""
+    """
+    列出共享目录（及子目录）下的所有文件和目录
+    支持 path 参数浏览子目录，例如: /files?path=subfolder1/subfolder2
+    """
     try:
+        subpath = request.args.get('path', '')
+        
+        # 安全检查：防止目录遍历攻击
+        if subpath:
+            target_path = os.path.normpath(os.path.join(app.config['SHARED_FOLDER'], subpath))
+            if not target_path.startswith(os.path.normpath(app.config['SHARED_FOLDER'])):
+                return jsonify({
+                    'success': False,
+                    'message': '非法的路径'
+                }), 403
+        else:
+            target_path = app.config['SHARED_FOLDER']
+        
+        if not os.path.exists(target_path):
+            return jsonify({
+                'success': False,
+                'message': '路径不存在'
+            }), 404
+        
+        if os.path.isfile(target_path):
+            return jsonify({
+                'success': False,
+                'message': '这是一个文件，不是目录'
+            }), 400
+        
         files = []
-        for filename in os.listdir(app.config['SHARED_FOLDER']):
-            filepath = os.path.join(app.config['SHARED_FOLDER'], filename)
-            if os.path.isfile(filepath):
+        dirs = []
+        for name in os.listdir(target_path):
+            item_path = os.path.join(target_path, name)
+            is_dir = os.path.isdir(item_path)
+            relative_path = os.path.join(subpath, name).replace(chr(92), chr(47)) if subpath else name
+            
+            if is_dir:
+                dirs.append({
+                    'name': name,
+                    'type': 'directory',
+                    'modified_time': datetime.fromtimestamp(os.path.getmtime(item_path)).strftime('%Y-%m-%d %H:%M:%S'),
+                    'browse_url': f'/files?path={relative_path}'
+                })
+            else:
                 files.append({
-                    'filename': filename,
-                    'size': os.path.getsize(filepath),
-                    'modified_time': datetime.fromtimestamp(os.path.getmtime(filepath)).strftime('%Y-%m-%d %H:%M:%S'),
-                    'download_url': f'/download/{filename}'
+                    'filename': name,
+                    'path': relative_path,
+                    'size': os.path.getsize(item_path),
+                    'modified_time': datetime.fromtimestamp(os.path.getmtime(item_path)).strftime('%Y-%m-%d %H:%M:%S'),
+                    'download_url': f'/download/{relative_path}'
                 })
         
         return jsonify({
             'success': True,
             'count': len(files),
+            'dir_count': len(dirs),
             'shared_folder': app.config['SHARED_FOLDER'],
-            'files': files
+            'current_path': subpath,
+            'parent_path': os.path.dirname(subpath).replace(chr(92), chr(47)) if subpath else None,
+            'directories': sorted(dirs, key=lambda x: x['name'].lower()),
+            'files': sorted(files, key=lambda x: x['filename'].lower())
         })
     except Exception as e:
         return jsonify({
@@ -351,6 +396,28 @@ def index():
             input[type="file"] {
                 margin: 10px 0;
             }
+            .breadcrumb {
+                padding: 10px 0;
+                margin: 10px 0;
+                font-size: 14px;
+                color: #555;
+                border-bottom: 1px solid #eee;
+            }
+            .breadcrumb a {
+                color: #2196F3;
+                text-decoration: none;
+            }
+            .breadcrumb a:hover {
+                text-decoration: underline;
+            }
+            .breadcrumb-sep {
+                color: #999;
+                margin: 0 5px;
+            }
+            .breadcrumb-current {
+                color: #333;
+                font-weight: bold;
+            }
         </style>
     </head>
     <body>
@@ -382,6 +449,7 @@ def index():
         <div class="section">
             <h3>📂 文件列表</h3>
             <button onclick="loadFiles()" class="btn-blue">🔄 刷新文件列表</button>
+            <div id="breadcrumb"></div>
             <div id="fileListContainer">
                 <p>正在加载文件列表...</p>
             </div>
@@ -390,12 +458,35 @@ def index():
         <div id="result"></div>
         
         <script>
+            let currentPath = \'\';
+            
             function formatFileSize(bytes) {
                 if (bytes === 0) return \'0 Bytes\';
                 const k = 1024;
                 const sizes = [\'Bytes\', \'KB\', \'MB\', \'GB\', \'TB\'];
                 const i = Math.floor(Math.log(bytes) / Math.log(k));
                 return Math.round(bytes / Math.pow(k, i) * 100) / 100 + \' \' + sizes[i];
+            }
+            
+            function renderBreadcrumb(currentPath) {
+                const parts = currentPath ? currentPath.split(\'/\') : [];
+                let html = `<div class="breadcrumb"><a href="#" onclick="navigateTo(\'\'); return false;">📁 根目录</a>`;
+                let accumulated = \'\';
+                for (let i = 0; i < parts.length; i++) {
+                    accumulated = accumulated ? accumulated + \'/\' + parts[i] : parts[i];
+                    if (i === parts.length - 1) {
+                        html += ` <span class="breadcrumb-sep">&#8250;</span> <span class="breadcrumb-current">${parts[i]}</span>`;
+                    } else {
+                        html += ` <span class="breadcrumb-sep">&#8250;</span> <a href="#" onclick="navigateTo(\'${accumulated}\'); return false;">${parts[i]}</a>`;
+                    }
+                }
+                html += \'</div>\';
+                return html;
+            }
+            
+            function navigateTo(path) {
+                currentPath = path;
+                loadFiles();
             }
             
             async function uploadFiles() {
@@ -411,15 +502,11 @@ def index():
                     return;
                 }
                 
-                // 禁用上传按钮
                 uploadBtn.disabled = true;
-                
-                // 显示进度条
                 progressContainer.style.display = \'block\';
                 progressFill.style.width = \'0%\';
                 progressFill.textContent = \'0%\';
                 
-                // 显示文件信息
                 let totalSize = 0;
                 for (let i = 0; i < files.length; i++) {
                     totalSize += files[i].size;
@@ -436,7 +523,6 @@ def index():
                 try {
                     const xhr = new XMLHttpRequest();
                     
-                    // 监听上传进度
                     xhr.upload.addEventListener(\'progress\', function(e) {
                         if (e.lengthComputable) {
                             const percentComplete = Math.round((e.loaded / e.total) * 100);
@@ -448,7 +534,6 @@ def index():
                         }
                     });
                     
-                    // 监听上传完成
                     xhr.addEventListener(\'load\', function() {
                         if (xhr.status === 200) {
                             const data = JSON.parse(xhr.responseText);
@@ -456,9 +541,7 @@ def index():
                             fileInfo.innerHTML = \'<strong>✅ 上传成功!</strong>\';
                             document.getElementById(\'result\').innerHTML = 
                                 \'<pre>\' + JSON.stringify(data, null, 2) + \'</pre>\';
-                            // 上传成功后刷新文件列表
                             loadFiles();
-                            // 清空文件选择
                             document.getElementById(\'fileInput\').value = \'\';
                         } else {
                             progressFill.style.backgroundColor = \'#f44336\';
@@ -469,7 +552,6 @@ def index():
                         uploadBtn.disabled = false;
                     });
                     
-                    // 监听错误
                     xhr.addEventListener(\'error\', function() {
                         progressFill.style.backgroundColor = \'#f44336\';
                         fileInfo.innerHTML = \'<strong>❌ 上传出错!</strong>\';
@@ -478,7 +560,6 @@ def index():
                         uploadBtn.disabled = false;
                     });
                     
-                    // 发送请求
                     xhr.open(\'POST\', \'/upload\');
                     xhr.send(formData);
                     
@@ -493,18 +574,52 @@ def index():
             
             async function loadFiles() {
                 try {
-                    const response = await fetch(\'/files\');
+                    const url = currentPath ? \'/files?path=\' + encodeURIComponent(currentPath) : \'/files\';
+                    const response = await fetch(url);
                     const data = await response.json();
                     
                     document.getElementById(\'sharedFolder\').textContent = data.shared_folder || \'未知\';
+                    document.getElementById(\'breadcrumb\').innerHTML = renderBreadcrumb(data.current_path);
                     
-                    if (data.success && data.files.length > 0) {
-                        let html = '<table><thead><tr><th>文件名</th><th>大小</th><th>修改时间</th><th>操作</th></tr></thead><tbody>';
-                        
+                    if (!data.success) {
+                        document.getElementById(\'fileListContainer\').innerHTML = \'<p style="color: red;">\' + data.message + \'</p>\';
+                        return;
+                    }
+                    
+                    let html = \'<table><thead><tr><th>类型</th><th>名称</th><th>大小</th><th>修改时间</th><th>操作</th></tr></thead><tbody>\';
+                    
+                    if (data.parent_path !== null) {
+                        html += `
+                            <tr style="background-color: #f0f0f0; cursor: pointer;">
+                                <td><span class="folder-icon">📂</span></td>
+                                <td><a href="#" onclick="navigateTo(\'${data.parent_path}\'); return false;" style="text-decoration: none; color: #333; font-weight: bold;">.. (返回上级)</a></td>
+                                <td></td>
+                                <td></td>
+                                <td></td>
+                            </tr>
+                        `;
+                    }
+                    
+                    if (data.directories && data.directories.length > 0) {
+                        data.directories.forEach(dir => {
+                            html += `
+                                <tr style="cursor: pointer;">
+                                    <td><span class="folder-icon">📁</span></td>
+                                    <td><a href="#" onclick="navigateTo(\'${dir.browse_url.replace(\'/files?path=\', \'\')}\'); return false;" style="text-decoration: none; color: #333; font-weight: bold;">${dir.name}</a></td>
+                                    <td>-</td>
+                                    <td>${dir.modified_time}</td>
+                                    <td></td>
+                                </tr>
+                            `;
+                        });
+                    }
+                    
+                    if (data.files && data.files.length > 0) {
                         data.files.forEach(file => {
                             html += `
                                 <tr>
-                                    <td><span class="file-icon">📄</span>${file.filename}</td>
+                                    <td><span class="file-icon">📄</span></td>
+                                    <td>${file.filename}</td>
                                     <td>${formatFileSize(file.size)}</td>
                                     <td>${file.modified_time}</td>
                                     <td>
@@ -513,19 +628,20 @@ def index():
                                 </tr>
                             `;
                         });
-                        
-                        html += '</tbody></table>';
-                        
-                        document.getElementById('fileListContainer').innerHTML = html;
-                    } else {
-                        document.getElementById('fileListContainer').innerHTML = '<p style="color: #999; text-align: center; padding: 40px;">当前目录下没有文件</p>';
                     }
+                    
+                    html += \'</tbody></table>\';
+                    
+                    if ((!data.files || data.files.length === 0) && (!data.directories || data.directories.length === 0)) {
+                        html = \'<p style="color: #999; text-align: center; padding: 40px;">当前目录下没有文件或子目录</p>\';
+                    }
+                    
+                    document.getElementById(\'fileListContainer\').innerHTML = html;
                 } catch (error) {
-                    document.getElementById('fileListContainer').innerHTML = '<p style="color: red;">加载文件列表失败: ' + error.message + '</p>';
+                    document.getElementById(\'fileListContainer\').innerHTML = \'<p style="color: red;">加载文件列表失败: \' + error.message + \'</p>\';
                 }
             }
             
-            // 页面加载时自动加载文件列表
             window.onload = loadFiles;
         </script>
     </body>
