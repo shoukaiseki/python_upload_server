@@ -17,9 +17,11 @@ parser.add_argument('-p', '--path', help='共享目录路径（默认使用当�
 parser.add_argument('--port', type=int, default=5550, help='服务端口号（默认 5550）')
 args = parser.parse_args()
 
-# 确定共享目录: 优先使用命令行参数，否则用当前目录
+# 确定共享目录: 优先命令行参数，其次环境变量 FLASK_SHARED_FOLDER，最后当前目录
 if args.path:
     shared_folder = os.path.abspath(args.path)
+elif os.environ.get('FLASK_SHARED_FOLDER'):
+    shared_folder = os.path.abspath(os.environ['FLASK_SHARED_FOLDER'])
 else:
     shared_folder = os.path.abspath('.')
 

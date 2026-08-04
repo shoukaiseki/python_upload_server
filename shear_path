@@ -1,0 +1,39 @@
+#!/bin/bash
+
+#chmod +x shear_path
+#ln -s /data/usr/python_upload_server/run_server.py /usr/bin/shear_path
+
+PROJECT_DIR="/data/usr/python_upload_server"
+VENV_PATH="$PROJECT_DIR/venv"
+
+# 记录执行本脚本时的原始工作目录（即用户执行 shear_path 时所在目录）
+ORIGINAL_DIR="$PWD"
+
+# 进入项目目录，若失败则退出脚本
+if ! cd "$PROJECT_DIR"; then
+    echo "Error: 无法进入目录 $PROJECT_DIR"
+    exit 1
+fi
+
+# 激活虚拟环境
+source "$VENV_PATH/bin/activate"
+
+# 打印当前目录供调试确认
+echo "Current Working Directory: $(pwd)"
+echo "共享目录 (执行 shear_path 时的目录): $ORIGINAL_DIR"
+
+# 检查用户是否已显式指定 -p/--path 参数
+has_path=false
+for arg in "$@"; do
+    if [[ "$arg" == "-p" || "$arg" == "--path" || "$arg" == -p=* || "$arg" == --path=* ]]; then
+        has_path=true
+        break
+    fi
+done
+
+# 执行脚本并透传参数；未指定共享目录时，默认共享执行 shear_path 时的目录
+if [[ "$has_path" == true ]]; then
+    python3 run_server.py "$@"
+else
+    python3 run_server.py -p "$ORIGINAL_DIR" "$@"
+fi

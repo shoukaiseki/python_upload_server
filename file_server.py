@@ -8,7 +8,13 @@ import mimetypes
 app = Flask(__name__)
 
 # 配置 - 可自定义的共享目录路径
-SHARED_FOLDER = 'E:/canDel'  # 设置为要共享的目录路径
+# 根据系统类型选择默认共享目录
+if os.name == 'posix':
+    # Linux/Unix 系统使用 /tmp
+    SHARED_FOLDER = '/tmp'
+else:
+    # Windows 系统默认共享目录（需要分享时改成你想要的路径）
+    SHARED_FOLDER = 'E:/canDel'
 
 MAX_CONTENT_LENGTH = 16*1024 * 1024 * 1024  # 最大文件大小 16GB
 MAX_CONTENT_LENGTH = 16*1024 * 1024 * 1024  # 最大文件大小 16GB
@@ -323,13 +329,15 @@ def index():
             button, .btn {
                 background-color: #4CAF50;
                 color: white;
-                padding: 10px 20px;
+                padding: 6px 14px;
                 border: none;
                 cursor: pointer;
                 text-decoration: none;
                 display: inline-block;
                 border-radius: 4px;
-                margin: 5px;
+                margin: 2px;
+                white-space: nowrap;
+                line-height: 1.4;
             }
             button:hover, .btn:hover {
                 background-color: #45a049;
@@ -622,7 +630,7 @@ def index():
                                     <td>${file.filename}</td>
                                     <td>${formatFileSize(file.size)}</td>
                                     <td>${file.modified_time}</td>
-                                    <td>
+                                    <td style="white-space: nowrap;">
                                         <a href="${file.download_url}" class="btn" download>⬇️ 下载</a>
                                     </td>
                                 </tr>
