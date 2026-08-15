@@ -2,6 +2,32 @@
 
 基于 Flask 的本地文件 HTTP 服务器，支持文件上传、下载、目录浏览。
 
+## 创建链接
+### linux
+
+```
+chmod +x /data/usr/python_upload_server/shear_path
+ln -s  /data/usr/python_upload_server/shear_path /usr/bin/shear_path
+```
+
+安装依赖
+```
+python3 -m venv /data/usr/python_upload_server/venv
+source /data/usr/python_upload_server/venv/bin/activate
+pip install -r requirements.txt
+
+```
+
+### windows
+将C:\bin加入PATH环境变了
+
+新建脚本 C:\bin\shear_path.cmd
+```
+@echo off
+chcp 65001 >nul
+python E:\gitwork\python_upload_server\run_server.py %*
+```
+
 ## 文件说明
 
 | 文件 | 说明 |
@@ -21,7 +47,7 @@
 
 ```bash
 # 1. 克隆代码后进入目录
-cd PythonDemo
+cd python_upload_server
 
 # 2. 安装依赖
 pip install flask werkzeug
