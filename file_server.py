@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 from flask import Flask, request, jsonify, send_from_directory, send_file
 import os
-from werkzeug.utils import secure_filename
 from datetime import datetime
 import mimetypes
 
@@ -27,6 +26,44 @@ if not os.path.exists(SHARED_FOLDER):
     os.makedirs(SHARED_FOLDER)
 
 
+# 复合后缀（多点后缀），按长度倒序匹配
+COMPOUND_SUFFIXES = (
+    '.tar.gz', '.tar.bz2', '.tar.xz', '.tar.zst', '.tar.lz', '.tar.lzma', '.tar.br',
+)
+
+
+def sanitize_filename(original):
+    """保留中文等 Unicode 字符，仅去掉路径分隔符和非法字符"""
+    name = original.replace('\\', '/').split('/')[-1].strip()
+    name = ''.join(c for c in name if c.isprintable() and c not in '/\\:*?"<>|')
+    name = name.strip().strip('.')
+    return name or 'unnamed'
+
+
+def split_name(filename):
+    """拆分文件名为主名和后缀，支持 .tar.gz 这类复合后缀"""
+    lower = filename.lower()
+    for suffix in COMPOUND_SUFFIXES:
+        if lower.endswith(suffix) and len(filename) > len(suffix):
+            return filename[:-len(suffix)], filename[-len(suffix):]
+    stem, ext = os.path.splitext(filename)
+    if not stem:
+        return filename, ''
+    return stem, ext
+
+
+def unique_filename(folder, filename):
+    """文件名不存在则原样返回，存在则追加时间信息：主名_时间信息.后缀"""
+    if not os.path.exists(os.path.join(folder, filename)):
+        return filename
+    base, ext = split_name(filename)
+    timestamp = datetime.now().strftime('%Y%m%d_%H%M%S')
+    candidate = f'{base}_{timestamp}{ext}'
+    counter = 1
+    while os.path.exists(os.path.join(folder, candidate)):
+        candidate = f'{base}_{timestamp}_{counter}{ext}'
+        counter += 1
+    return candidate
 
 
 
@@ -57,11 +94,10 @@ def upload_file():
     for file in files:
         if file and file.filename != '':
             # 安全处理文件名
-            filename = secure_filename(file.filename)
-            
-            # 添加时间戳避免文件名冲突
-            timestamp = datetime.now().strftime('%Y%m%d_%H%M%S_')
-            filename = timestamp + filename
+            filename = sanitize_filename(file.filename)
+
+            # 文件名不存在则直接使用，存在则追加时间信息避免冲突
+            filename = unique_filename(app.config['SHARED_FOLDER'], filename)
             
             # 保存文件
             filepath = os.path.join(app.config['SHARED_FOLDER'], filename)
